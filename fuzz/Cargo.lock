@@ -91,7 +91,7 @@ checksum = "cd4acc8d264ea385db64ccfdcdfd5909ee9eda0975666723d59f3bfec80b3611"
 
 [[package]]
 name = "ppmd-turbo"
-version = "0.2.2"
+version = "0.2.3"
 
 [[package]]
 name = "ppmd-turbo-fuzz"

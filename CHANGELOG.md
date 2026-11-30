@@ -3,6 +3,11 @@
 All notable changes to this project are documented in this file. Each heading
 is a released version.
 
+## 0.2.3 - 2026-11-30
+
+- The minimum supported Rust version is 1.94, down from 1.97.1. No code
+  changes.
+
 ## 0.2.2 - 2026-11-09
 
 - A caller can supply the memory for a model's arena, so a very large model

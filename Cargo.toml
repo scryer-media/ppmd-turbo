@@ -1,8 +1,8 @@
 [package]
 name = "ppmd-turbo"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
-rust-version = "1.97.1"
+rust-version = "1.94"
 authors = ["NZB Man"]
 license = "Apache-2.0"
 keywords = ["ppmd", "compression", "7z", "rar", "decompression"]
