@@ -3,6 +3,11 @@
 All notable changes to this project are documented in this file. Each heading
 is a released version.
 
+## 0.2.4 - 2026-12-16
+
+- 32-bit x86 uses the SSSE3 and AVX2 model kernels and the allocator
+  prefetch. The AVX-512 tier remains x86-64 only.
+
 ## 0.2.3 - 2026-11-30
 
 - The minimum supported Rust version is 1.94, down from 1.97.1. No code

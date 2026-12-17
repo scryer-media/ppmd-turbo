@@ -366,7 +366,7 @@ impl Arena {
     /// A read pointer to `len` bytes at `off`, for the vector passes.
     #[cfg(any(
         all(target_arch = "aarch64", target_endian = "little", not(miri)),
-        all(target_arch = "x86_64", not(miri))
+        all(any(target_arch = "x86", target_arch = "x86_64"), not(miri))
     ))]
     #[inline(always)]
     pub(crate) fn ptr(&self, off: usize, len: usize) -> *const u8 {
@@ -446,16 +446,33 @@ impl Arena {
     /// without the hint it does nothing.
     #[inline(always)]
     pub(crate) fn prefetch(&self, off: u32) {
-        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        #[cfg(all(
+            any(
+                target_arch = "x86_64",
+                all(target_arch = "x86", target_feature = "sse")
+            ),
+            not(miri)
+        ))]
         {
+            #[cfg(target_arch = "x86")]
+            use core::arch::x86::{_MM_HINT_T0, _mm_prefetch};
+            #[cfg(target_arch = "x86_64")]
             use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
             let p = self.base.as_ptr().wrapping_add(off as usize);
-            // SAFETY: a prefetch reads nothing the program can see and
-            // never faults, whatever the address; `wrapping_add` keeps the
+            // SAFETY: the build has SSE, which the instruction needs (always
+            // on x86-64, required by the gate above on 32-bit x86). A
+            // prefetch reads nothing the program can see and never faults,
+            // whatever the address; `wrapping_add` keeps the
             // address computation itself defined.
             unsafe { _mm_prefetch::<_MM_HINT_T0>(p.cast_const().cast()) }
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(not(all(
+            any(
+                target_arch = "x86_64",
+                all(target_arch = "x86", target_feature = "sse")
+            ),
+            not(miri)
+        )))]
         let _ = off;
     }
 
