@@ -148,7 +148,7 @@ pub struct Model {
     see: SeeTable,
     bin_summ: [[u16; 64]; 128],
     /// The widest escape pass this CPU runs.
-    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
     tier: simd::x86::Tier,
     /// Model restarts so far, including the ones a full arena forces.
     #[cfg(test)]
@@ -187,7 +187,7 @@ impl Model {
             init_rl: 0,
             see: SeeTable::new(),
             bin_summ: [[0; 64]; 128],
-            #[cfg(all(target_arch = "x86_64", not(miri)))]
+            #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
             tier: simd::x86::Tier::detect(),
             #[cfg(test)]
             restarts: 0,
@@ -946,12 +946,13 @@ impl Model {
             }
             sum
         }
-        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
         {
             let p = self.a.ptr(from, to - from);
             // SAFETY: `p[0..to - from]` is the state array's tail from
             // `from`; the tier was detected on this CPU.
             match self.tier {
+                #[cfg(target_arch = "x86_64")]
                 simd::x86::Tier::Avx512 => unsafe {
                     simd::x86::sum_avx512(p, to - from, char_mask)
                 },
@@ -964,7 +965,7 @@ impl Model {
         }
         #[cfg(not(any(
             all(target_arch = "aarch64", target_endian = "little", not(miri)),
-            all(target_arch = "x86_64", not(miri))
+            all(any(target_arch = "x86", target_arch = "x86_64"), not(miri))
         )))]
         {
             let mut sum = 0;
@@ -997,11 +998,12 @@ impl Model {
             }
             s
         }
-        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
         {
             let p = self.a.ptr(from, to - from);
             // SAFETY: as in `masked_sum_wide`.
             from + match self.tier {
+                #[cfg(target_arch = "x86_64")]
                 simd::x86::Tier::Avx512 => unsafe {
                     simd::x86::skip_avx512(p, to - from, char_mask, count)
                 },
@@ -1016,7 +1018,7 @@ impl Model {
         }
         #[cfg(not(any(
             all(target_arch = "aarch64", target_endian = "little", not(miri)),
-            all(target_arch = "x86_64", not(miri))
+            all(any(target_arch = "x86", target_arch = "x86_64"), not(miri))
         )))]
         {
             let _ = (char_mask, to, count);
@@ -1146,11 +1148,11 @@ impl Model {
             let end = stats + ns as usize * SS;
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
             let wide = ns >= simd::neon::MIN_STATES;
-            #[cfg(all(target_arch = "x86_64", not(miri)))]
+            #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
             let wide = ns >= simd::x86::MIN_STATES && self.tier != simd::x86::Tier::Scalar;
             #[cfg(not(any(
                 all(target_arch = "aarch64", target_endian = "little", not(miri)),
-                all(target_arch = "x86_64", not(miri))
+                all(any(target_arch = "x86", target_arch = "x86_64"), not(miri))
             )))]
             let wide = false;
             let hi_cnt = if wide {

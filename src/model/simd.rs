@@ -118,13 +118,16 @@ pub(super) mod neon {
     }
 }
 
-/// The x86-64 passes: SSSE3 takes 16 states per batch, AVX2 32 (two
+/// The x86 passes: SSSE3 takes 16 states per batch, AVX2 32 (two
 /// 16-state halves, one per 128-bit lane). `pshufb` looks up only 16
 /// entries, so the mask goes in as a 256-bit set (bit `s` set when symbol
 /// `s` is unmasked) built with `movemask`; each symbol's byte of the set is
 /// one of two 16-byte tables and its bit a third lookup.
-#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
 pub(super) mod x86 {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     /// Without `std` there is no run-time detection: a tier runs only when
@@ -148,15 +151,18 @@ pub(super) mod x86 {
         Scalar,
         Ssse3,
         Avx2,
+        #[cfg(target_arch = "x86_64")]
         Avx512,
     }
 
     impl Tier {
         /// The best tier this CPU supports.
         pub(crate) fn detect() -> Self {
+            #[cfg(target_arch = "x86_64")]
             if is_x86_feature_detected!("avx512vbmi") && is_x86_feature_detected!("avx512bw") {
-                Tier::Avx512
-            } else if is_x86_feature_detected!("avx2") {
+                return Tier::Avx512;
+            }
+            if is_x86_feature_detected!("avx2") {
                 Tier::Avx2
             } else if is_x86_feature_detected!("ssse3") {
                 Tier::Ssse3
@@ -270,6 +276,25 @@ pub(super) mod x86 {
         (_mm_cvtsi128_si32(s) + _mm_extract_epi16::<4>(s)) as u32
     }
 
+    /// The sum of the two 64-bit lanes of `s`, truncated to 32 bits.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "ssse3")]
+    #[inline]
+    fn sum_lanes(s: __m128i) -> u32 {
+        (_mm_cvtsi128_si64(s) + _mm_cvtsi128_si64(_mm_unpackhi_epi64(s, s))) as u32
+    }
+
+    /// The sum of the two 64-bit lanes of `s`, truncated to 32 bits: the
+    /// low halves alone decide it, and 32-bit x86 extracts 32 bits at a
+    /// time.
+    #[cfg(target_arch = "x86")]
+    #[target_feature(enable = "ssse3")]
+    #[inline]
+    fn sum_lanes(s: __m128i) -> u32 {
+        (_mm_cvtsi128_si32(s) as u32)
+            .wrapping_add(_mm_cvtsi128_si32(_mm_unpackhi_epi64(s, s)) as u32)
+    }
+
     /// SSSE3: the unmasked frequency total of the states in `p[0..len]`.
     ///
     /// # Safety
@@ -290,9 +315,7 @@ pub(super) mod x86 {
                 );
                 s += BATCH_BYTES;
             }
-            let sum =
-                (_mm_cvtsi128_si64(acc) + _mm_cvtsi128_si64(_mm_unpackhi_epi64(acc, acc))) as u32;
-            sum + tail(p, s, len, char_mask)
+            sum_lanes(acc) + tail(p, s, len, char_mask)
         }
     }
 
@@ -368,7 +391,7 @@ pub(super) mod x86 {
             _mm256_castsi256_si128(acc),
             _mm256_extracti128_si256::<1>(acc),
         );
-        (_mm_cvtsi128_si64(s) + _mm_cvtsi128_si64(_mm_unpackhi_epi64(s, s))) as u32
+        sum_lanes(s)
     }
 
     /// AVX2: as [`sum_ssse3`], 32 states per batch.
@@ -431,6 +454,7 @@ pub(super) mod x86 {
 
     /// `vpermb` controls for 32 states: byte `off` of states 0..22 from
     /// the first two 64-byte loads, of states 22..32 from the third.
+    #[cfg(target_arch = "x86_64")]
     const fn perm(off: usize, third: bool) -> [u8; 64] {
         let mut m = [0u8; 64];
         let mut k = 0;
@@ -448,17 +472,24 @@ pub(super) mod x86 {
         m
     }
 
+    #[cfg(target_arch = "x86_64")]
     static P_SYM01: [u8; 64] = perm(0, false);
+    #[cfg(target_arch = "x86_64")]
     static P_SYM2: [u8; 64] = perm(0, true);
+    #[cfg(target_arch = "x86_64")]
     static P_FREQ01: [u8; 64] = perm(1, false);
+    #[cfg(target_arch = "x86_64")]
     static P_FREQ2: [u8; 64] = perm(1, true);
 
     /// Lanes of the third load in a 32-state batch: states 22..32.
+    #[cfg(target_arch = "x86_64")]
     const THIRD: u64 = ((1u64 << 32) - 1) & !((1u64 << 22) - 1);
     /// The 32 live lanes.
+    #[cfg(target_arch = "x86_64")]
     const LIVE: u64 = (1u64 << 32) - 1;
 
     /// AVX-512 VBMI: the mask's four 64-byte quarters.
+    #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
     #[inline]
     unsafe fn quarters(char_mask: &[u8; 256]) -> [__m512i; 4] {
@@ -476,6 +507,7 @@ pub(super) mod x86 {
 
     /// AVX-512 VBMI: the unmasked frequencies of the 32 states at `p` in
     /// lanes 0..32, zero above.
+    #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
     #[inline]
     unsafe fn batch_avx512(p: *const u8, q: &[__m512i; 4]) -> __m512i {
@@ -510,6 +542,7 @@ pub(super) mod x86 {
     /// # Safety
     ///
     /// AVX-512 F, BW and VBMI must be present; otherwise as [`sum_ssse3`].
+    #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
     pub(crate) unsafe fn sum_avx512(p: *const u8, len: usize, char_mask: &[u8; 256]) -> u32 {
         // SAFETY: every batch lies inside `p[0..len]`; the features are
@@ -532,6 +565,7 @@ pub(super) mod x86 {
     /// # Safety
     ///
     /// As [`sum_avx512`].
+    #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
     pub(crate) unsafe fn skip_avx512(
         p: *const u8,
@@ -603,6 +637,7 @@ pub(super) mod x86 {
                 let total = want + 1;
                 let count = next() % total;
                 let p = states.as_ptr();
+                #[cfg(target_arch = "x86_64")]
                 if tier == Tier::Avx512 {
                     // SAFETY: AVX-512 F/BW/VBMI are present; `states` holds
                     // `ns` states.
@@ -624,7 +659,7 @@ pub(super) mod x86 {
                     let g = unsafe { skip_ssse3(p, states.len(), &mask, &mut c1) };
                     assert_eq!((g, c1), (w, c0), "ssse3 skip, round {round}");
                 }
-                if matches!(tier, Tier::Avx2 | Tier::Avx512) {
+                if tier != Tier::Scalar && tier != Tier::Ssse3 {
                     // SAFETY: AVX2 is present; `states` holds `ns` states.
                     let got = unsafe { sum_avx2(p, states.len(), &mask) };
                     assert_eq!(got, want, "avx2 sum, round {round}");
