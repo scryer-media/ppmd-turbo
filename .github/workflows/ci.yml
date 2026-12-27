@@ -235,8 +235,8 @@ jobs:
         run: cargo test --doc --locked --no-fail-fast
 
   # The crate's tests compiled for WebAssembly and run there, against the same
-  # fixtures: WASI 0.1 and 0.2 under wasmtime, Emscripten under Node. Every
-  # wasm target takes the portable model code. Left out: on every target,
+  # fixtures: WASI 0.1 with SIMD128, WASI 0.2 with the portable model, and
+  # Emscripten under Node. Left out: on every target,
   # hostile_memory's counting_allocator_counts, which spawns a thread; on
   # WASI, where a panic aborts, hostile_decode's no_panic_reports_the_input,
   # which catches one. The 7zz and unrar oracle tests stay ignored, as natively.
@@ -283,6 +283,11 @@ jobs:
           set -euo pipefail
           wasmtime --version
           wasmtime --version | grep -qF "wasmtime $WASMTIME_VERSION"
+      - name: Exercise SIMD128 on WASI 0.1
+        if: matrix.target == 'wasm32-wasip1'
+        run: |
+          echo 'RUSTFLAGS=-C target-feature=+simd128' >> "$GITHUB_ENV"
+          echo 'RUSTDOCFLAGS=-C target-feature=+simd128' >> "$GITHUB_ENV"
       - name: Set up Emscripten
         if: matrix.target == 'wasm32-unknown-emscripten'
         run: |

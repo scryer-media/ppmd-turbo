@@ -673,3 +673,157 @@ pub(super) mod x86 {
         }
     }
 }
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub(super) mod wasm {
+    use core::arch::wasm32::*;
+
+    pub(crate) const MIN_STATES: u32 = 64;
+    pub(crate) const GROUP: usize = 16;
+    const GROUP_BYTES: usize = GROUP * super::super::SS;
+
+    // Extract symbol/frequency pairs from eight packed six-byte states.
+    #[inline(always)]
+    unsafe fn unpack(p: *const u8) -> v128 {
+        // SAFETY: the caller guarantees eight initialized records (48 bytes).
+        unsafe {
+            let a = v128_load(p.cast());
+            let b = v128_load(p.add(16).cast());
+            let c = v128_load(p.add(32).cast());
+            let ab = i16x8_shuffle::<0, 3, 6, 9, 12, 15, 0, 0>(a, b);
+            i16x8_shuffle::<0, 1, 2, 3, 4, 5, 10, 13>(ab, c)
+        }
+    }
+
+    // The scalar mask uses 0xff for present and zero for excluded symbols.
+    // Bit k of lane j records symbol 16*k + j in this half of the alphabet.
+    // Merge pairs of rows, then quartets, then both quartets.
+    #[inline(always)]
+    unsafe fn pack(p: *const u8) -> v128 {
+        // SAFETY: the caller provides one complete half of a 256-byte mask.
+        unsafe {
+            let rows: [v128; 8] = core::array::from_fn(|i| v128_load(p.add(16 * i).cast()));
+            let pairs: [v128; 4] = core::array::from_fn(|i| {
+                v128_bitselect(rows[2 * i], rows[2 * i + 1], u8x16_splat(0x55))
+            });
+            let a = v128_bitselect(pairs[0], pairs[1], u8x16_splat(0x33));
+            let b = v128_bitselect(pairs[2], pairs[3], u8x16_splat(0x33));
+            v128_bitselect(a, b, u8x16_splat(0x0f))
+        }
+    }
+
+    /// Sum complete groups, retaining their subtotals for symbol selection.
+    ///
+    /// # Safety
+    /// `p` must point to at least `sums.len()` groups of 16 initialized states.
+    #[inline(never)]
+    pub(crate) unsafe fn sum(p: *const u8, char_mask: &[u8; 256], sums: &mut [u16]) -> u32 {
+        // SAFETY: the two halves of the mask contain 128 initialized bytes each.
+        let (lo, hi) = unsafe { (pack(char_mask.as_ptr()), pack(char_mask.as_ptr().add(128))) };
+        let bits = u8x16(1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
+        let mut total = 0;
+        for (i, slot) in sums.iter_mut().enumerate() {
+            // SAFETY: each complete group contains two runs of eight states.
+            let (a, b) = unsafe {
+                (
+                    unpack(p.add(i * GROUP_BYTES)),
+                    unpack(p.add(i * GROUP_BYTES + 48)),
+                )
+            };
+            let symbols =
+                i8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30>(a, b);
+            let freq =
+                i8x16_shuffle::<1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31>(a, b);
+            // The low nibble selects a column in both halves. The top
+            // bit chooses the half, and bits 4..6 choose a bit in its row.
+            let idx = v128_and(symbols, u8x16_splat(15));
+            let which = i8x16_swizzle(bits, u8x16_shr(symbols, 4));
+            let mask = v128_bitselect(
+                i8x16_swizzle(hi, idx),
+                i8x16_swizzle(lo, idx),
+                i8x16_shr(symbols, 7),
+            );
+            let keep = u8x16_ne(v128_and(mask, which), u8x16_splat(0));
+            let pairs = u16x8_extadd_pairwise_u8x16(v128_and(freq, keep));
+            let q = u32x4_extadd_pairwise_u16x8(pairs);
+            let group = u32x4_extract_lane::<0>(q)
+                + u32x4_extract_lane::<1>(q)
+                + u32x4_extract_lane::<2>(q)
+                + u32x4_extract_lane::<3>(q);
+            // A subtotal is bounded by 16 * 255.
+            *slot = group as u16;
+            total += group;
+        }
+        total
+    }
+
+    /// Skip exactly the groups whose entire cumulative frequency has
+    /// been passed. A partial group at the end stays with the scalar walk.
+    #[inline(always)]
+    pub(crate) fn skip(sums: &[u16], count: &mut u32) -> usize {
+        let mut offset = 0;
+        for &sum in sums {
+            if *count < u32::from(sum) {
+                break;
+            }
+            *count -= u32::from(sum);
+            offset += GROUP_BYTES;
+        }
+        offset
+    }
+
+    #[test]
+    fn grouped_sums_and_selection_match_scalar_states() {
+        // An odd address and nonzero successor bytes exercise unaligned
+        // loads and distinguish payload bytes from symbol/frequency pairs.
+        let mut storage = [0xa5; 1 + 16 * GROUP_BYTES];
+        let states = &mut storage[1..];
+        for (i, state) in states.chunks_exact_mut(6).enumerate() {
+            state[0] = (i * 71 + 13) as u8;
+            state[1] = (i % 124 + 1) as u8;
+        }
+        for round in 0..=258 {
+            let mask = core::array::from_fn(|sym| match round {
+                256 => 0,
+                257 => 0xff,
+                258 => {
+                    if sym % 5 < 3 {
+                        0xff
+                    } else {
+                        0
+                    }
+                }
+                _ => {
+                    if sym == round {
+                        0xff
+                    } else {
+                        0
+                    }
+                }
+            });
+            let mut sums = [0; 16];
+            // SAFETY: states holds 16 complete groups of 16 records each.
+            let total = unsafe { sum(states.as_ptr(), &mask, &mut sums) };
+            let mut expected = 0;
+            for (i, group) in states.chunks_exact(GROUP_BYTES).enumerate() {
+                let subtotal: u32 = group
+                    .chunks_exact(6)
+                    .map(|state| u32::from(state[1] & mask[state[0] as usize]))
+                    .sum();
+                assert_eq!(u32::from(sums[i]), subtotal);
+                if subtotal != 0 {
+                    for k in [0, subtotal - 1] {
+                        let mut count = expected + k;
+                        assert_eq!(skip(&sums, &mut count), i * GROUP_BYTES);
+                        assert_eq!(count, k);
+                    }
+                }
+                expected += subtotal;
+            }
+            assert_eq!(total, expected);
+            let mut count = total;
+            assert_eq!(skip(&sums, &mut count), states.len());
+            assert_eq!(count, 0);
+        }
+    }
+}
