@@ -1157,9 +1157,11 @@ impl Model {
             )))]
             let wide = false;
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            let mut sums = [0u16; 256 / simd::wasm::GROUP];
+            let mut sums;
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            let hi_cnt = if ns >= simd::wasm::MIN_STATES {
+            let (hi_cnt, subtotals) = if ns >= simd::wasm::MIN_STATES {
+                // Narrow contexts do not need any group storage initialized.
+                sums = [0u16; 256 / simd::wasm::GROUP];
                 let groups = ns as usize / simd::wasm::GROUP;
                 let bytes = groups * simd::wasm::GROUP * SS;
                 // SAFETY: the complete groups occupy the first `bytes`
@@ -1172,9 +1174,9 @@ impl Model {
                     total += self.freq_at(s) & char_mask[self.sym_at(s) as usize] as u32;
                     s += SS;
                 }
-                total
+                (total, &sums[..groups])
             } else {
-                self.masked_sum(&char_mask, stats, ns)
+                (self.masked_sum(&char_mask, stats, ns), &[][..])
             };
             #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
             let hi_cnt = if wide {
@@ -1192,8 +1194,8 @@ impl Model {
                 let mut s = stats;
                 let hi = count;
                 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-                if ns >= simd::wasm::MIN_STATES {
-                    s += simd::wasm::skip(&sums[..ns as usize / simd::wasm::GROUP], &mut count);
+                if !subtotals.is_empty() {
+                    s += simd::wasm::skip(subtotals, &mut count);
                 }
                 if wide {
                     s = self.skip_wide(&char_mask, stats, end, &mut count);
