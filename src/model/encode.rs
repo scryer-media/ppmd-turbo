@@ -128,6 +128,36 @@ impl Model {
             let end = s + i as usize * SS;
             let mut sum = 0u32;
 
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            if i >= super::simd::wasm::MIN_STATES && symbol >= 0 {
+                // Search and sum together. When the target is in a full
+                // group, only the trailing frequencies remain to sum.
+                // Otherwise the scalar walk searches the tail as usual.
+                let groups = i as usize / super::simd::wasm::GROUP;
+                let bytes = groups * super::simd::wasm::GROUP * SS;
+                // SAFETY: only complete groups from the current state array are read.
+                let (total, at, low) = unsafe {
+                    super::simd::wasm::encode_groups(
+                        self.a.ptr(s, bytes),
+                        groups,
+                        &char_mask,
+                        symbol as u8,
+                    )
+                };
+                sum = total;
+                s += bytes;
+                if at < bytes {
+                    while s < end {
+                        sum += self.freq_at(s) & char_mask[self.sym_at(s) as usize] as u32;
+                        s += SS;
+                    }
+                    self.see.get(see).update();
+                    self.found_state = stats + at as u32;
+                    rc.encode(low, self.freq(self.found_state), sum + esc_freq);
+                    self.update2();
+                    return;
+                }
+            }
             while s < end {
                 let cur = self.sym_at(s);
                 if cur as i32 == symbol {

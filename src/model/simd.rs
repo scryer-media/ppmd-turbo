@@ -712,6 +712,75 @@ pub(super) mod wasm {
         }
     }
 
+    #[inline(always)]
+    unsafe fn masked_group(p: *const u8, lo: v128, hi: v128) -> (v128, v128) {
+        let bits = u8x16(1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
+        // SAFETY: each complete group contains two runs of eight states.
+        let (a, b) = unsafe { (unpack(p), unpack(p.add(48))) };
+        let symbols =
+            i8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30>(a, b);
+        let freq = i8x16_shuffle::<1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31>(a, b);
+        // The low nibble selects a column in both halves. The top
+        // bit chooses the half, and bits 4..6 choose a bit in its row.
+        let idx = v128_and(symbols, u8x16_splat(15));
+        let which = i8x16_swizzle(bits, u8x16_shr(symbols, 4));
+        let mask = v128_bitselect(
+            i8x16_swizzle(hi, idx),
+            i8x16_swizzle(lo, idx),
+            i8x16_shr(symbols, 7),
+        );
+        let keep = u8x16_ne(v128_and(mask, which), u8x16_splat(0));
+        (symbols, v128_and(freq, keep))
+    }
+
+    #[inline(always)]
+    fn horizontal(pairs: v128) -> u32 {
+        let q = u32x4_extadd_pairwise_u16x8(pairs);
+        u32x4_extract_lane::<0>(q)
+            + u32x4_extract_lane::<1>(q)
+            + u32x4_extract_lane::<2>(q)
+            + u32x4_extract_lane::<3>(q)
+    }
+
+    /// Return the total, the target's byte offset (the end if absent), and
+    /// the unmasked total before the target. Context symbols are unique.
+    ///
+    /// # Safety
+    /// `p` must point to at least `groups` complete groups of initialized states.
+    #[inline(never)]
+    pub(crate) unsafe fn encode_groups(
+        p: *const u8,
+        groups: usize,
+        char_mask: &[u8; 256],
+        target: u8,
+    ) -> (u32, usize, u32) {
+        // SAFETY: the two halves of the mask contain 128 initialized bytes each.
+        let (lo, hi) = unsafe { (pack(char_mask.as_ptr()), pack(char_mask.as_ptr().add(128))) };
+        let mut total = u16x8_splat(0);
+        debug_assert!(groups <= 256 / GROUP);
+        let mut found = groups * GROUP_BYTES;
+        let mut low = 0;
+        let needle = u8x16_splat(target);
+        for i in 0..groups {
+            // SAFETY: each group consists of 16 initialized states.
+            let (symbols, freq) = unsafe { masked_group(p.add(i * GROUP_BYTES), lo, hi) };
+            let eq = u8x16_eq(symbols, needle);
+            if v128_any_true(eq) {
+                let lane = u8x16_bitmask(eq).trailing_zeros();
+                let before = u8x16_lt(
+                    u8x16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+                    u8x16_splat(lane as u8),
+                );
+                let prefix = u16x8_extadd_pairwise_u8x16(v128_and(freq, before));
+                low = horizontal(u16x8_add(total, prefix));
+                found = i * GROUP_BYTES + lane as usize * super::super::SS;
+            }
+            // Each u16 lane holds at most 16 pairs of byte frequencies.
+            total = u16x8_add(total, u16x8_extadd_pairwise_u8x16(freq));
+        }
+        (horizontal(total), found, low)
+    }
+
     /// Sum complete groups, retaining their subtotals for symbol selection.
     ///
     /// # Safety
@@ -720,36 +789,11 @@ pub(super) mod wasm {
     pub(crate) unsafe fn sum(p: *const u8, char_mask: &[u8; 256], sums: &mut [u16]) -> u32 {
         // SAFETY: the two halves of the mask contain 128 initialized bytes each.
         let (lo, hi) = unsafe { (pack(char_mask.as_ptr()), pack(char_mask.as_ptr().add(128))) };
-        let bits = u8x16(1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
         let mut total = 0;
         for (i, slot) in sums.iter_mut().enumerate() {
-            // SAFETY: each complete group contains two runs of eight states.
-            let (a, b) = unsafe {
-                (
-                    unpack(p.add(i * GROUP_BYTES)),
-                    unpack(p.add(i * GROUP_BYTES + 48)),
-                )
-            };
-            let symbols =
-                i8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30>(a, b);
-            let freq =
-                i8x16_shuffle::<1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31>(a, b);
-            // The low nibble selects a column in both halves. The top
-            // bit chooses the half, and bits 4..6 choose a bit in its row.
-            let idx = v128_and(symbols, u8x16_splat(15));
-            let which = i8x16_swizzle(bits, u8x16_shr(symbols, 4));
-            let mask = v128_bitselect(
-                i8x16_swizzle(hi, idx),
-                i8x16_swizzle(lo, idx),
-                i8x16_shr(symbols, 7),
-            );
-            let keep = u8x16_ne(v128_and(mask, which), u8x16_splat(0));
-            let pairs = u16x8_extadd_pairwise_u8x16(v128_and(freq, keep));
-            let q = u32x4_extadd_pairwise_u16x8(pairs);
-            let group = u32x4_extract_lane::<0>(q)
-                + u32x4_extract_lane::<1>(q)
-                + u32x4_extract_lane::<2>(q)
-                + u32x4_extract_lane::<3>(q);
+            // SAFETY: the caller guarantees a complete initialized group.
+            let (_, freq) = unsafe { masked_group(p.add(i * GROUP_BYTES), lo, hi) };
+            let group = horizontal(u16x8_extadd_pairwise_u8x16(freq));
             // A subtotal is bounded by 16 * 255.
             *slot = group as u16;
             total += group;
@@ -770,6 +814,39 @@ pub(super) mod wasm {
             offset += GROUP_BYTES;
         }
         offset
+    }
+
+    #[test]
+    fn encoder_finds_exact_prefix_and_total_in_masked_groups() {
+        let mut storage = [0x93; 1 + GROUP_BYTES * 16];
+        let data = &mut storage[1..];
+        let mask = core::array::from_fn(|sym| if sym % 3 == 0 { 0 } else { 0xff });
+        for (i, state) in data.chunks_exact_mut(6).enumerate() {
+            state[0] = (i * 73 + 13) as u8;
+            state[1] = (i % 124 + 1) as u8;
+        }
+        for groups in [4, 5, 15, 16] {
+            let len = groups * GROUP_BYTES;
+            let states = &data[..len];
+            let mut prefix = 0;
+            let total: u32 = states
+                .chunks_exact(6)
+                .map(|s| u32::from(s[1] & mask[s[0] as usize]))
+                .sum();
+            for (i, state) in states.chunks_exact(6).enumerate() {
+                if mask[state[0] as usize] != 0 {
+                    // SAFETY: the slice contains exactly this many groups.
+                    let got = unsafe { encode_groups(states.as_ptr(), groups, &mask, state[0]) };
+                    assert_eq!(got, (total, i * 6, prefix));
+                    prefix += u32::from(state[1]);
+                }
+            }
+            if len < data.len() {
+                // SAFETY: as above. The next group's first symbol is absent.
+                let got = unsafe { encode_groups(states.as_ptr(), groups, &mask, data[len]) };
+                assert_eq!(got, (total, len, 0));
+            }
+        }
     }
 
     #[test]
