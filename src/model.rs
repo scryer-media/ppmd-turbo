@@ -929,6 +929,7 @@ impl Model {
     /// [`masked_sum`](Self::masked_sum) over a wide context's states in
     /// `from..to`, 16 at a time through NEON and the rest one by one. Out
     /// of line, so the narrow contexts' code stays as it was.
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     #[inline(never)]
     fn masked_sum_wide(&self, char_mask: &[u8; 256], from: usize, to: usize) -> u32 {
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
@@ -1155,6 +1156,29 @@ impl Model {
                 all(any(target_arch = "x86", target_arch = "x86_64"), not(miri))
             )))]
             let wide = false;
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            let mut sums;
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            let (hi_cnt, subtotals) = if ns >= simd::wasm::MIN_STATES {
+                // Narrow contexts do not need any group storage initialized.
+                sums = [0u16; 256 / simd::wasm::GROUP];
+                let groups = ns as usize / simd::wasm::GROUP;
+                let bytes = groups * simd::wasm::GROUP * SS;
+                // SAFETY: the complete groups occupy the first `bytes`
+                // bytes of the current context's initialized state array.
+                let mut total = unsafe {
+                    simd::wasm::sum(self.a.ptr(stats, bytes), &char_mask, &mut sums[..groups])
+                };
+                let mut s = stats + bytes;
+                while s < end {
+                    total += self.freq_at(s) & char_mask[self.sym_at(s) as usize] as u32;
+                    s += SS;
+                }
+                (total, &sums[..groups])
+            } else {
+                (self.masked_sum(&char_mask, stats, ns), &[][..])
+            };
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
             let hi_cnt = if wide {
                 self.masked_sum_wide(&char_mask, stats, end)
             } else {
@@ -1169,6 +1193,10 @@ impl Model {
             if count < hi_cnt {
                 let mut s = stats;
                 let hi = count;
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                if !subtotals.is_empty() {
+                    s += simd::wasm::skip(subtotals, &mut count);
+                }
                 if wide {
                     s = self.skip_wide(&char_mask, stats, end, &mut count);
                 }

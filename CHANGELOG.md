@@ -3,6 +3,14 @@
 All notable changes to this project are documented in this file. Each heading
 is a released version.
 
+## 0.2.5 - 2026-12-26
+
+- On WebAssembly with SIMD128, PPMd decoding sums unmasked frequencies in
+  groups of 16 for contexts of at least 64 states. Symbol selection reuses
+  the group totals. Other targets and the compressed format are unchanged.
+- On the same WebAssembly builds, PPMd encoding searches for the target
+  symbol and sums unmasked frequencies together in wide escape contexts.
+
 ## 0.2.4 - 2026-12-16
 
 - 32-bit x86 uses the SSSE3 and AVX2 model kernels and the allocator
