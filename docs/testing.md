@@ -107,8 +107,14 @@ seeded ones from their seeds, with `-seed=1` and a fixed `-runs` per target
 50000 for `range_coders`, 10000 for `checked_vs_unchecked`, 5000 for
 `model_ops` and 20000 for `chunking_invariance`).
 `fuzz-extended.yml` is
-dispatch-only. It takes `runs` and `seed` inputs, uploads crashes and the
-grown corpus, and can also run the `7zz` oracles.
+dispatch-only. It takes `runs` and `seed` inputs, uploads crashes, encrypted,
+and the grown corpus, and can also run the `7zz` oracles.
+
+A failing run says only which target failed. The input and the trace are kept
+for 90 days as a `fuzz-failure-*` artifact, encrypted with
+[age](https://age-encryption.org) to the maintainers' key. A pull request from
+a fork has no key, so its failing input is not kept; run the target locally
+with the same `-seed` and `-runs`.
 
 ### Seeds
 
@@ -124,8 +130,9 @@ cargo run --locked --release -p ppmd-corpus -- fixtures --write-digests
 
 ### A crash, start to finish
 
-1. Download the `fuzz-findings-*` artifact and reproduce:
-   `cargo +nightly fuzz run <target> crash-<sha>`.
+1. Download the `fuzz-failure-*` artifact, decrypt it with
+   `age -d -i <key file> fuzz-failure-<target>.tar.age | tar -xf -`, and
+   reproduce: `cargo +nightly fuzz run <target> <target>/crash-<sha>`.
 2. Minimise it: `cargo +nightly fuzz tmin <target> crash-<sha>`.
 3. Add the minimised input to `REGRESSIONS` in `fuzz/src/seeds.rs` as a
    byte literal, `(<target>, <what-it-is>, &[..])`, then regenerate the
